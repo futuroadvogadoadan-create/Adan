@@ -25,24 +25,17 @@ jobs:
         working-directory: mc-project
         run: npm ci
 
-      - name: Baixar BDS Beta atual
+      - name: Baixar BDS oficial
         run: |
           set -euo pipefail
           mkdir -p "$BDS_DIR"
-          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-          echo "Procurando link beta atual do servidor Bedrock..."
-          PAGE=$(curl -sL -A "$UA" "https://www.minecraft.net/en-us/download/server/bedrock")
-          URL=$(echo "$PAGE" | grep -oE 'https://www\.minecraft\.net/bedrockdedicatedserver/bin-linux-preview/bedrock-server-[0-9.]+\.zip' | head -n 1 || true)
+          URL=$(node -e 'fetch("https://net-secondary.web.minecraft-services.net/api/v1.0/download/links").then(r=>r.json()).then(j=>{const L=(j.result&&j.result.links)||[];const p=L.find(x=>x.downloadType==="serverBedrockPreviewLinux");const s=L.find(x=>x.downloadType==="serverBedrockLinux");console.log((p&&p.downloadUrl)||(s&&s.downloadUrl)||"");}).catch(()=>console.log(""));')
+          echo "Link encontrado: $URL"
           if [ -z "$URL" ]; then
-            echo "Link beta nao encontrado, tentando versao estavel..."
-            URL=$(echo "$PAGE" | grep -oE 'https://www\.minecraft\.net/bedrockdedicatedserver/bin-linux/bedrock-server-[0-9.]+\.zip' | head -n 1 || true)
-          fi
-          if [ -z "$URL" ]; then
-            echo "ERRO: nao foi possivel encontrar nenhum link oficial do BDS na pagina da Microsoft."
+            echo "ERRO: a lista oficial da Microsoft nao devolveu link."
             exit 1
           fi
-          echo "Link escolhido: $URL"
-          curl -fL -A "$UA" --retry 3 --retry-delay 5 "$URL" -o "$RUNNER_TEMP/bds.zip"
+          curl -fL --retry 3 --retry-delay 5 "$URL" -o "$RUNNER_TEMP/bds.zip"
           unzip -q "$RUNNER_TEMP/bds.zip" -d "$BDS_DIR"
           chmod +x "$BDS_DIR/bedrock_server"
           echo "eula=true" > "$BDS_DIR/eula.txt"
@@ -60,7 +53,7 @@ jobs:
           if [ -f ./test-results.json ]; then
             node ./scripts/report-gametests.mjs ./test-results.json
           else
-            echo "Sem test-results.json (o teste nao chegou a rodar)."
+            echo "Sem test-results.json."
           fi
 
       - name: Salvar logs
@@ -68,15 +61,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: logs-${{ github.run_id }}
-          path: |
-            mc-project/test-results.json
-            mc-project/.bds/logs/
+          path: mc-project/test-results.json
           if-no-files-found: warn
 
       - name: Resultado final
         if: always()
         run: |
-          if [ "${{ steps.gt.outcome }}" != "success" ]; then
-            echo "FALHA: estado=${{ steps.gt.outcome }}"
-            exit 1
-          fi
+          if [ "${{ steps.gt.outcome }}" != "success" ]; then exit 1; fi
