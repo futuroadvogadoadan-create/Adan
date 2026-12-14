@@ -1,0 +1,49 @@
+name: Testar Minecraft
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BDS_VERSION: 1.26.70.26
+      BDS_DIR: ${{ github.workspace }}/.ci/bds
+      BC_BDS_PATH: ${{ github.workspace }}/.ci/bds
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extrair ZIP
+        run: unzip -q Enchantamentos_Sem_Limites_Fontes_e_Workflow.zip -d mc-project
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Instalar
+        working-directory: mc-project
+        run: npm ci
+      - name: Baixar BDS
+        run: |
+          mkdir -p "$BDS_DIR"
+          curl -fL --retry 3 "https://www.minecraft.net/bedrockdedicatedserver/bin-linux-preview/bedrock-server-${BDS_VERSION}.zip" -o bds.zip
+          unzip -q bds.zip -d "$BDS_DIR"
+          chmod +x "$BDS_DIR/bedrock_server"
+          echo "eula=true" > "$BDS_DIR/eula.txt"
+      - name: Rodar testes
+        id: gt
+        working-directory: mc-project
+        continue-on-error: true
+        run: npm run test:mc
+      - name: Relatorio
+        if: always()
+        working-directory: mc-project
+        run: node ./scripts/report-gametests.mjs ./test-results.json
+      - name: Salvar logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ github.run_id }}
+          path: mc-project/test-results.json
+          if-no-files-found: warn
+      - name: Resultado final
+        if: always()
+        run: |
+          if [ "${{ steps.gt.outcome }}" != "success" ]; then exit 1; fi
