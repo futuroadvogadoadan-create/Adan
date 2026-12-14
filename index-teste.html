@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Analise Estatica de Add-ons Minecraft</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #1a1a2e; color: #e0e0e0; }
+  h1 { font-size: 1.15rem; margin: 0 0 12px; }
+  .card { background: #16213e; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  label { display: block; margin-top: 12px; font-size: 0.9rem; }
+  input[type="file"] { width: 100%; padding: 10px; background: #0f3460; border: 1px solid #533483; border-radius: 8px; color: #e0e0e0; }
+  textarea { width: 100%; min-height: 70px; padding: 10px; background: #0f3460; border: 1px solid #533483; border-radius: 8px; color: #e0e0e0; font-family: inherit; }
+  button { background: #e94560; color: white; border: none; padding: 12px 20px; border-radius: 8px; font-size: 1rem; width: 100%; margin-top: 10px; cursor: pointer; }
+  button:active { opacity: 0.8; }
+  .result { margin-top: 12px; font-size: 0.9rem; line-height: 1.5; }
+  .err { color: #ff6b6b; }
+  .warn { color: #ffd93d; }
+  .ok { color: #6bcb77; }
+  .info { color: #4d96ff; }
+  .filepath { font-family: monospace; font-size: 0.78rem; background: #0a0a1a; padding: 2px 6px; border-radius: 4px; word-break: break-all; }
+  .section-title { font-weight: bold; margin: 14px 0 6px; border-bottom: 1px solid #533483; padding-bottom: 4px; }
+  .manual-step { background: #0f3460; padding: 10px; border-radius: 8px; margin: 8px 0; font-size: 0.85rem; }
+  .banner { background: #3a1e2a; border: 1px solid #e94560; padding: 10px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 12px; }
+  .report-area { background: #0a0a1a; padding: 12px; border-radius: 8px; font-family: monospace; font-size: 0.75rem; white-space: pre-wrap; word-break: break-all; max-height: 300px; overflow-y: auto; }
+  #status { text-align: center; padding: 8px; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+
+<h1>Analise Estatica de Add-ons Minecraft</h1>
+
+<div class="banner">
+  <strong>Analise estatica.</strong> O app le a estrutura do pacote. Ele nao executa Minecraft,
+  nao roda scripts do add-on, nao confirma que funciona e nao abre pacotes .mcpack internos.
+  O teste real e feito por voce, no jogo.
+</div>
+
+<div class="card">
+  <label>Ficheiro do add-on (.mcaddon / .mcpack / .zip) - maximo 25 MB</label>
+  <input type="file" id="fileInput" accept=".mcaddon,.mcpack,.zip">
+
+  <label>Objetivo (o que voce espera que o add-on faca)</label>
+  <textarea id="goalInput" placeholder="Ex: adicionar uma espada de diamante com dano 20"></textarea>
+
+  <button id="btnAnalyze" type="button">Iniciar analise estatica</button>
+  <div id="status"></div>
+</div>
+
+<div class="card" id="resultCard" style="display:none;">
+  <div class="section-title">Resultado da analise estatica</div>
+  <div class="result" id="result"></div>
+</div>
+
+<div class="card" id="manualCard" style="display:none;">
+  <div class="section-title">Teste manual no celular (o app nao executa isto)</div>
+  <div id="manualSteps"></div>
+
+  <label>Escreva aqui o resultado do SEU teste no Minecraft</label>
+  <textarea id="playerReport" placeholder="Ex: abri um mundo criativo, ativei o pacote, a espada apareceu na bancada."></textarea>
+  <button id="btnIncludeNote" type="button" style="background:#4d96ff;">Incluir meu relato no relatorio</button>
+</div>
+
+<div class="card" id="reportCard" style="display:none;">
+  <div class="section-title">Relatorio gerado</div>
+  <button id="btnDownload" type="button">Baixar relatorio (.html)</button>
+  <button id="btnCopy" type="button" style="background:#4d96ff;margin-top:6px;">Copiar relatorio como texto</button>
+  <div class="report-area" id="reportArea"></div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+  var MAX_ENTRIES = 2000;
+  var MAX_TOTAL_UNCOMPRESSED = 60 * 1024 * 1024;
+  var MAX_JSON_FILES_TO_CHECK = 50;
+  var MAX_JSON_BYTES = 512 * 1024;
+
+  var lastStaticSummary = null;
+  var lastReportText = '';
+
+  function fmtMB(bytes) {
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function escapeHtml(s) {
+    var d = document.createElement('div');
+    d.textContent = String(s);
+    return d.innerHTML;
+  }
+
+  function declaredUncompressed(entry) {
+    try {
+      return (entry && entry._data && entry._data.uncompressedSize) || 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function isSafePath(p) {
+    if (!p) return false;
+    if (p.indexOf('..') !== -1) return false;
+    if (p.charAt(0) === '/') return false;
+    if (/^[A-Za-z]:/.test(p)) return false;
+    return true;
+  }
+
+  function readEntryLimited(entry, limit) {
+    return new Promise(function (resolve) {
+      var total = 0;
+      var truncated = false;
+      var chunks = [];
+      var stream;
+      try {
+        stream = entry.internalStream('uint8array');
+      } catch (e) {
+        resolve({ text: '', truncated: false, bytesRead: 0, error: e.message });
+        return;
+      }
+      var done = false;
+      function finalize() {
+        if (done) return;
+        done = true;
+        var text = '';
+        try {
+          var merged = new Uint8Array(total);
+          var off = 0;
+          for (var i = 0; i < chunks.length; i++) {
+            merged.set(chunks[i], off);
+            off += chunks[i].length;
+          }
+          text = new TextDecoder('utf-8', { fatal: false }).decode(merged);
+        } catch (_) {
+          text = '';
+        }
+        resolve({ text: text, truncated: truncated, bytesRead: total });
+      }
+      stream
+        .on('data', function (data) {
+          if (truncated) return;
+          if (!data || !data.length) return;
+          if (total + data.length > limit) {
+            var remaining = limit - total;
+            if (remaining > 0) {
+              chunks.push(data.slice(0, remaining));
+              total += remaining;
+            }
+            truncated = true;
+            try { stream.pause(); } catch (_) {}
+            finalize();
+            return;
+          }
+          chunks.push(data);
+          total += data.length;
+        })
+        .on('error', function (e) {
+          resolve({ text: '', truncated: false, bytesRead: total, error: e.message || 'erro de stream' });
+        })
+        .on('end', function () {
+          finalize();
+        })
+        .resume();
+    });
+  }
+
+  async function analyzeZipRoot(zip) {
+    var errors = [];
+    var warnings = [];
+    var infos = [];
+    var ignored = [];
+
+    var entries = [];
+    zip.forEach(function (path, entry) {
+      entries.push({ path: path, dir: entry.dir, _entry: entry });
+    });
+
+    if (entries.length > MAX_ENTRIES) {
+      ignored.push({
+        path: '(pacote raiz)',
+        reason: 'O ZIP tem ' + entries.length + ' entradas; o maximo processado e ' + MAX_ENTRIES + '.'
+      });
+    }
+    var limitedEntries = entries.slice(0, MAX_ENTRIES);
+
+    var safe = [];
+    var declaredSum = 0;
+    for (var i = 0; i < limitedEntries.length; i++) {
+      var e = limitedEntries[i];
+      if (!isSafePath(e.path)) {
+        ignored.push({ path: e.path, reason: 'Caminho suspeito (zip-slip). Ignorado por seguranca.' });
+        continue;
+      }
+      if (e.dir) continue;
+      var d = declaredUncompressed(e._entry);
+      declaredSum += d;
+      if (declaredSum > MAX_TOTAL_UNCOMPRESSED) {
+        ignored.push({
+          path: e.path,
+          reason: 'Soma declarada excedeu ' + fmtMB(MAX_TOTAL_UNCOMPRESSED) + '. Leitura encerrada por seguranca.'
+        });
+        break;
+      }
+      safe.push(e);
+    }
+
+    var manifestEntries = safe.filter(function (x) {
+      return x.path.toLowerCase().endsWith('manifest.json');
+    });
+    if (manifestEntries.length === 0) {
+      errors.push({ msg: 'Nenhum manifest.json encontrado na raiz do pacote.', path: '(nenhum)' });
+    }
+
+    var manifestsToRead = manifestEntries.slice(0, MAX_JSON_FILES_TO_CHECK);
+    if (manifestEntries.length > manifestsToRead.length) {
+      ignored.push({
+        path: '(raiz)',
+        reason: (manifestEntries.length - manifestsToRead.length) + ' manifest.json nao analisados.'
+      });
+    }
+
+    for (var j = 0; j < manifestsToRead.length; j++) {
+      var me = manifestsToRead[j];
+      var declaredM = declaredUncompressed(me._entry);
+      if (declaredM > MAX_JSON_BYTES) {
+        ignored.push({
+          path: me.path,
+          reason: 'manifest declarado com ' + Math.round(declaredM / 1024) + ' KB, acima de 512 KB.'
+        });
+        continue;
+      }
+      var readM = await readEntryLimited(me._entry, MAX_JSON_BYTES);
+      if (readM.error) {
+        errors.push({ msg: 'Falha ao ler manifest: ' + readM.error, path: me.path });
+        continue;
+      }
+      if (readM.truncated) {
+        ignored.push({ path: me.path, reason: 'manifest ultrapassou 512 KB durante a leitura. Interrompido.' });
+        continue;
+      }
+      var m;
+      try {
+        m = JSON.parse(readM.text);
+      } catch (err) {
+        errors.push({ msg: 'manifest.json nao e JSON valido: ' + err.message, path: me.path });
+        continue;
+      }
+      if (!m || typeof m !== 'object') {
+        errors.push({ msg: 'manifest.json nao e objeto JSON.', path: me.path });
+        continue;
+      }
+      if (!m.format_version) warnings.push({ msg: 'Sem format_version.', path: me.path });
+      if (!m.header || typeof m.header !== 'object') {
+        errors.push({ msg: 'Sem secao header.', path: me.path });
+      } else {
+        if (!m.header.uuid) errors.push({ msg: 'header sem uuid.', path: me.path });
+        if (!m.header.version) errors.push({ msg: 'header sem version.', path: me.path });
+        if (!m.header.min_engine_version) warnings.push({ msg: 'header sem min_engine_version.', path: me.path });
+      }
+      if (!Array.isArray(m.modules) || m.modules.length === 0) {
+        errors.push({ msg: 'Sem modules ou vazio.', path: me.path });
+      } else {
+        m.modules.forEach(function (mod, idx) {
+          if (!mod.uuid) errors.push({ msg: 'Modulo ' + idx + ' sem uuid.', path: me.path });
+          if (!mod.type) warnings.push({ msg: 'Modulo ' + idx + ' sem type.', path: me.path });
+        });
+      }
+      if (Array.isArray(m.dependencies)) {
+        m.dependencies.forEach(function (dep, idx) {
+          if (dep && dep.module_name) {
+            infos.push({ msg: 'Dependencia de script: ' + dep.module_name + '. So o jogo confirma.', path: me.path });
+          } else if (dep && !dep.uuid) {
+            warnings.push({ msg: 'Dependencia ' + idx + ' sem uuid nem module_name.', path: me.path });
+          }
+        });
+      }
+      infos.push({ msg: 'Manifesto analisado.', path: me.path });
+    }
+
+    var jsonEntries = safe.filter(function (x) {
+      return x.path.toLowerCase().endsWith('.json') && !x.path.toLowerCase().endsWith('manifest.json');
+    });
+    var jsonsToRead = jsonEntries.slice(0, MAX_JSON_FILES_TO_CHECK);
+    if (jsonEntries.length > jsonsToRead.length) {
+      ignored.push({
+        path: '(raiz)',
+        reason: (jsonEntries.length - jsonsToRead.length) + ' .json nao validados.'
+      });
+    }
+
+    for (var k = 0; k < jsonsToRead.length; k++) {
+      var je = jsonsToRead[k];
+      var declaredJ = declaredUncompressed(je._entry);
+      if (declaredJ > MAX_JSON_BYTES) {
+        ignored.push({
+          path: je.path,
+          reason: 'JSON declarado com ' + Math.round(declaredJ / 1024) + ' KB, acima de 512 KB.'
+        });
+        continue;
+      }
+      var readJ = await readEntryLimited(je._entry, MAX_JSON_BYTES);
+      if (readJ.error) {
+        errors.push({ msg: 'Falha ao ler JSON: ' + readJ.error, path: je.path });
+        continue;
+      }
+      if (readJ.truncated) {
+        ignored.push({ path: je.path, reason: 'JSON ultrapassou 512 KB durante a leitura. Interrompido.' });
+        continue;
+      }
+      try {
+        JSON.parse(readJ.text);
+      } catch (err) {
+        errors.push({ msg: 'JSON invalido: ' + err.message, path: je.path });
+      }
+    }
+
+    infos.push({ msg: 'Ficheiros analisados na raiz: ' + safe.length, path: '(raiz)' });
+
+    return {
+      errors: errors,
+      warnings: warnings,
+      infos: infos,
+      ignored: ignored,
+      manifestCount: manifestEntries.length,
+      analyzedFiles: safe.length
+    };
+  }
+
+  async function runAnalysis() {
+    var status = document.getElementById('status');
+    var fileInput = document.getElementById('fileInput');
+    var goal = document.getElementById('goalInput').value.trim();
+    status.innerHTML = '';
+    document.getElementById('resultCard').style.display = 'none';
+    document.getElementById('manualCard').style.display = 'none';
+    document.getElementById('reportCard').style.display = 'none';
+
+    if (!fileInput.files.length) {
+      status.innerHTML = '<span class="err">Selecione um ficheiro primeiro.</span>';
+      return;
+    }
+    if (typeof JSZip === 'undefined') {
+      status.innerHTML = '<span class="err">JSZip nao carregou. Recarregue com internet.</span>';
+      return;
+    }
+
+    var file = fileInput.files[0];
+    if (file.size > MAX_UPLOAD_BYTES) {
+      status.innerHTML = '<span class="err">Ficheiro recusado: ' + fmtMB(file.size) + ' excede 25 MB.</span>';
+      return;
+    }
+
+    status.textContent = 'A ler ficheiro...';
+    var buffer;
+    try {
+      buffer = await file.arrayBuffer();
+    } catch (e) {
+      status.innerHTML = '<span class="err">Nao foi possivel ler: ' + escapeHtml(e.message) + '</span>';
+      return;
+    }
+
+    var zip;
+    try {
+      zip = await JSZip.loadAsync(buffer);
+    } catch (e) {
+      status.innerHTML = '<span class="err">Nao e um ZIP valido ou esta corrompido.</span>';
+      return;
+    }
+
+    var rootResult = await analyzeZipRoot(zip);
+
+    var nestedFound = [];
+    zip.forEach(function (path, entry) {
+      if (!entry.dir && path.toLowerCase().endsWith('.mcpack')) {
+        if (isSafePath(path)) nestedFound.push(path);
+      }
+    });
+
+    var infos = rootResult.infos.slice();
+    var warnings = rootResult.warnings.slice();
+
+    if (nestedFound.length > 0) {
+      warnings.push({
+        msg: 'Encontrados ' + nestedFound.length + ' pacote(s) .mcpack interno(s), mas NAO foram abertos. Motivo: o JSZip 3.10.1 nao permite limitar a descompactacao de forma segura. Para analisar o conteudo interno, extraia o .mcpack manualmente e analise-o separadamente.',
+        path: nestedFound.join(', ')
+      });
+      infos.push({
+        msg: 'Pacotes internos detectados (nao analisados): ' + nestedFound.join(', '),
+        path: '(raiz)'
+      });
+    }
+
+    var errors = rootResult.errors.slice();
+    var ignored = rootResult.ignored.slice();
+
+    var allPaths = [];
+    zip.forEach(function (p) {
+      if (isSafePath(p)) allPaths.push(p);
+    });
+
+    var goalComparison = [];
+    if (goal) {
+      var goalLower = goal.toLowerCase();
+      var allText = allPaths.join(' ').toLowerCase();
+      var keywords = goalLower.split(/[\s,;.!?]+/).filter(function (w) { return w.length > 2; });
+      var matched = keywords.filter(function (kw) { return allText.indexOf(kw) !== -1; });
+      var unmatched = keywords.filter(function (kw) { return allText.indexOf(kw) === -1; });
+      goalComparison.push({
+        kind: 'info',
+        msg: 'Palavras do objetivo em nomes de ficheiros: ' + (matched.length ? matched.join(', ') : '(nenhuma)') + '. Isto e pista textual - NAO prova que o recurso existe nem que funciona.'
+      });
+      if (unmatched.length) {
+        goalComparison.push({
+          kind: 'warn',
+          msg: 'Palavras NAO encontradas: ' + unmatched.join(', ') + '. Pode faltar ou ter nome diferente - nao e prova de ausencia.'
+        });
+      }
+    } else {
+      goalComparison.push({ kind: 'info', msg: 'Objetivo nao preenchido.' });
+    }
+
+    lastStaticSummary = {
+      fileName: file.name,
+      fileSize: file.size,
+      goal: goal,
+      errors: errors,
+      warnings: warnings,
+      infos: infos,
+      ignored: ignored,
+      goalComparison: goalComparison,
+      manifestCount: rootResult.manifestCount,
+      analyzedFiles: rootResult.analyzedFiles,
+      nestedCount: nestedFound.length,
+      now: new Date().toLocaleString('pt-PT')
+    };
+
+    renderResults(lastStaticSummary);
+    renderManualSteps(file.name);
+    rebuildReportWithPlayerNote();
+
+    document.getElementById('resultCard').style.display = 'block';
+    document.getElementById('manualCard').style.display = 'block';
+    document.getElementById('reportCard').style.display = 'block';
+    status.innerHTML = '<span class="ok">Analise estatica concluida. Nada foi executado no Minecraft.</span>';
+  }
+
+  function renderResults(s) {
+    var div = document.getElementById('result');
+    var html = '';
+    html += '<div class="banner"><strong>Analise estatica.</strong> Nenhum script foi executado. O Minecraft nao foi aberto. Isto nao confirma que o add-on funciona.</div>';
+    html += '<p><strong>Ficheiro:</strong> ' + escapeHtml(s.fileName) + ' (' + (s.fileSize / 1024).toFixed(1) + ' KB)</p>';
+    if (s.goal) html += '<p><strong>Objetivo:</strong> ' + escapeHtml(s.goal) + '</p>';
+    html += '<p><strong>Manifestos:</strong> ' + s.manifestCount + ' - <strong>Ficheiros analisados:</strong> ' + s.analyzedFiles + ' - <strong>.mcpack internos (nao abertos):</strong> ' + s.nestedCount + '</p>';
+
+    html += '<div class="section-title err">Erros (' + s.errors.length + ')</div>';
+    s.errors.forEach(function (e) {
+      html += '<div class="err">[ERRO] ' + escapeHtml(e.msg) + ' <span class="filepath">' + escapeHtml(e.path) + '</span></div>';
+    });
+    if (!s.errors.length) html += '<div class="ok">Nenhum erro estrutural.</div>';
+
+    html += '<div class="section-title warn">Avisos (' + s.warnings.length + ')</div>';
+    s.warnings.forEach(function (w) {
+      html += '<div class="warn">[AVISO] ' + escapeHtml(w.msg) + ' <span class="filepath">' + escapeHtml(w.path) + '</span></div>';
+    });
+    if (!s.warnings.length) html += '<div>Nenhum aviso.</div>';
+
+    html += '<div class="section-title info">Informacao (' + s.infos.length + ')</div>';
+    s.infos.forEach(function (i) {
+      html += '<div class="info">[INFO] ' + escapeHtml(i.msg) + ' <span class="filepath">' + escapeHtml(i.path) + '</span></div>';
+    });
+
+    html += '<div class="section-title">Ficheiros ignorados (' + s.ignored.length + ')</div>';
+    if (s.ignored.length) {
+      s.ignored.forEach(function (g) {
+        html += '<div class="warn">[IGNORADO] ' + escapeHtml(g.reason) + ' <span class="filepath">' + escapeHtml(g.path) + '</span></div>';
+      });
+    } else {
+      html += '<div>Nenhum.</div>';
+    }
+
+    html += '<div class="section-title">Comparacao com o objetivo</div>';
+    s.goalComparison.forEach(function (g) {
+      html += '<div class="' + (g.kind === 'warn' ? 'warn' : 'info') + '">[' + (g.kind === 'warn' ? 'AVISO' : 'INFO') + '] ' + escapeHtml(g.msg) + '</div>';
+    });
+
+    html += '<div class="section-title err">Estado no Minecraft</div>';
+    html += '<div class="err"><strong>Nao testado no Minecraft.</strong> Faca o teste manual e registre o resultado.</div>';
+
+    div.innerHTML = html;
+  }
+
+  function renderManualSteps(filename) {
+    var div = document.getElementById('manualSteps');
+    var html = '';
+    html += '<div class="manual-step">1. Copie <code>' + escapeHtml(filename) + '</code> para Downloads do celular.</div>';
+    html += '<div class="manual-step">2. Abra o Minecraft Bedrock.</div>';
+    html += '<div class="manual-step">3. Verifique se o pacote aparece na lista de pacotes. Ative-o se aparecer.</div>';
+    html += '<div class="manual-step">4. Crie um mundo novo com o pacote ativo.</div>';
+    html += '<div class="manual-step">5. Entre no mundo e teste o comportamento descrito no objetivo.</div>';
+    html += '<div class="manual-step">6. Anote o resultado abaixo e clique em Incluir meu relato.</div>';
+    html += '<div class="ma
