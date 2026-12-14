@@ -14,8 +14,27 @@ jobs:
 
       - name: Extrair ZIP
         run: |
+          set -euo pipefail
           rm -rf mc-project
-          unzip -q Enchantamentos_Sem_Limites_Fontes_e_Workflow.zip -d mc-project
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
+          if [ -z "$ZIP" ]; then
+            echo "ERRO: nenhum arquivo .zip encontrado na raiz do repositorio."
+            exit 1
+          fi
+          echo "ZIP encontrado: $ZIP"
+          unzip -q "$ZIP" -d mc-project
+          if [ ! -f mc-project/package.json ]; then
+            PKG=$(find mc-project -name package.json | head -n 1 || true)
+            if [ -n "$PKG" ]; then
+              DIR=$(dirname "$PKG")
+              if [ "$DIR" != "mc-project" ]; then
+                echo "Movendo conteudo de $DIR para mc-project"
+                shopt -s dotglob
+                mv "$DIR"/* mc-project/ 2>/dev/null || true
+              fi
+            fi
+          fi
+          test -f mc-project/package.json
 
       - uses: actions/setup-node@v4
         with:
@@ -30,16 +49,13 @@ jobs:
           set -euo pipefail
           mkdir -p "$BDS_DIR"
           UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-          echo "Consultando lista oficial da Microsoft..."
-          URL=$(node -e 'fetch("https://net-secondary.web.minecraft-services.net/api/v1.0/download/links",{headers:{"User-Agent":"Mozilla/5.0"}}).then(r=>r.json()).then(j=>{const L=(j.result&&j.result.links)||[];const p=L.find(x=>x.downloadType==="serverBedrockPreviewLinux");const s=L.find(x=>x.downloadType==="serverBedrockLinux");const u=(p&&p.downloadUrl)||(s&&s.downloadUrl)||"";console.log(u);}).catch(e=>{console.error(e.message);console.log("");});')
+          URL=$(node -e 'fetch("https://net-secondary.web.minecraft-services.net/api/v1.0/download/links",{headers:{"User-Agent":"Mozilla/5.0"}}).then(r=>r.json()).then(j=>{const L=(j.result&&j.result.links)||[];const p=L.find(x=>x.downloadType==="serverBedrockPreviewLinux");const s=L.find(x=>x.downloadType==="serverBedrockLinux");const u=(p&&p.downloadUrl)||(s&&s.downloadUrl)||"";console.log(u);}).catch(()=>console.log(""));')
           echo "Link encontrado: [$URL]"
           if [ -z "$URL" ]; then
             echo "ERRO: lista oficial nao retornou link."
             exit 1
           fi
-          echo "Baixando arquivo..."
           curl --http1.1 -fL -A "$UA" --retry 3 --retry-delay 5 "$URL" -o "$RUNNER_TEMP/bds.zip"
-          ls -lh "$RUNNER_TEMP/bds.zip"
           unzip -q "$RUNNER_TEMP/bds.zip" -d "$BDS_DIR"
           chmod +x "$BDS_DIR/bedrock_server"
           echo "eula=true" > "$BDS_DIR/eula.txt"
