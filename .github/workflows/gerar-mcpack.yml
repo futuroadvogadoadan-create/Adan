@@ -1,0 +1,25 @@
+name: Gerar MCPACK
+on: [workflow_dispatch, push]
+permissions:
+  contents: write
+jobs:
+  gerar:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extrair ZIP e gerar MCPACK
+        run: |
+          rm -rf mc-project
+          mkdir -p mc-project
+          ZIP=$(ls -1 *.zip | head -n 1)
+          unzip -q "$ZIP" -d mc-project
+          cd mc-project/addon
+          zip -r ../../Enchantamentos_Sem_Limites.mcpack .
+      - name: Salvar no GitHub
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add Enchantamentos_Sem_Limites.mcpack
+          git commit -m "Gerar MCPACK automatico [skip ci]" || true
+          git push
