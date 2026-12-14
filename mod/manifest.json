@@ -1,0 +1,34 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Encantamentos Sem Limites",
+    "description": "Mod completo com mesa em 3 niveis, livros especiais, tridente com modos, sangramento, corrosao e mecanicas novas",
+    "uuid": "fe3c23a1-6ff7-45af-9bb0-248c6f24ec6c",
+    "version": [1, 0, 0],
+    "min_engine_version": [1, 21, 0]
+  },
+  "modules": [
+    {
+      "type": "data",
+      "uuid": "a1b2c3d4-1111-4222-8333-444455556666",
+      "version": [1, 0, 0]
+    },
+    {
+      "type": "script",
+      "language": "javascript",
+      "uuid": "b2c3d4e5-2222-4333-8444-555566667777",
+      "entry": "scripts/main.js",
+      "version": [1, 0, 0]
+    }
+  ],
+  "dependencies": [
+    {
+      "module_name": "@minecraft/server",
+      "version": "2.13.0"
+    },
+    {
+      "module_name": "@minecraft/server-ui",
+      "version": "2.13.0"
+    }
+  ]
+}
