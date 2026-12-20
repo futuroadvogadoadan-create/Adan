@@ -1,0 +1,112 @@
+# Armas Despertadas (Awakened Weapons) + Robô de Teste Real
+
+Projeto criado do zero, pelo celular, sem computador e sem gastar dinheiro.
+Une um **mod de magia e feitiçaria para Minecraft Bedrock** a um **robô de testes reais no GitHub Actions**, que baixa o servidor oficial do Minecraft (BDS), abre o jogo e roda GameTests de verdade.
+
+---
+
+## Como tudo começou
+
+1. A ideia inicial era simples: **juntar encantamentos incompatíveis** no Minecraft Bedrock (coisa que o vanilla bloqueia).
+2. O primeiro mod foi criado com o **Manus**. Mas o Manus conseguia criar o mod e não conseguia testar dentro do Minecraft de verdade.
+3. A primeira tentativa para testar foi criar um **analisador estático** (um `index.html` que abre `.mcaddon`, `.mcpack` e `.zip` no celular sem executar nada) e um servidor simples no Render. Passou-se também pela Base44, mas percebeu-se que não era o caminho certo para executar o jogo.
+4. A virada veio quando o Manus mandou um prompt para conversar com o Claude e o projeto mudou de patamar:
+   - O mod virou **Armas Despertadas**, com lore própria (o vilão Xyrath, o Pactário, os guerreiros antigos, o Altar Arcano, Mana, Amuletos, Dungeons).
+   - Os testes passaram a rodar no **GitHub Actions**, que baixa o **Bedrock Dedicated Server (BDS) oficial** (versão alvo: 1.27.0.22) e executa os GameTests **dentro do Minecraft de verdade**, sem depender de computador.
+
+Tudo foi construído passo a passo, na mão, vendo cada erro no log do GitHub Actions e corrigindo — sem resultados fingidos.
+
+---
+
+## O que existe hoje no repositório
+
+- **`.github/workflows/testar-minecraft.yml`**
+  Robô que baixa o BDS oficial, aceita a EULA, monta o mundo de teste e roda os GameTests no Bedrock.
+- **`tools/prepare-gametest.mjs`**
+  Junta o Behavior Pack do mod + os testes + a dependência de GameTest num único UUID (`build/bp-test`). Isso resolve o isolamento de `dynamicProperty` entre pacotes no Bedrock.
+- **`AwakenedWeapons.zip`**
+  Último pacote entregue pelo Claude (contém addon/BP/RP, GameTests, workflow e `package.json`).
+- **`ROADMAP.md`**
+  Memória viva do projeto: o que já foi feito, o que está em andamento e as ideias guardadas para as próximas fases.
+- **Analisador estático** (`index.html` / `server.js`, opcional)
+  Aplicativo/web simples que lê arquivos `.mcaddon`/`.mcpack`/`.zip` sem executar scripts (análise estática). Funciona localmente no celular e no Render.
+
+---
+
+## Sobre o mod: Armas Despertadas
+
+Mod de magia e feitiçaria para Minecraft Bedrock, com tema medieval e foco em magia do pacto.
+
+### Lore resumida
+- **Xyrath, o Pactário** prometeu poder a guerreiros antigos em troca da humanidade deles.
+- Antes de caírem, esses guerreiros deixaram **Amuletos Antigos** (magia crua) guardados em **dungeons**.
+- Um povo que recusou o pacto preservou a língua antiga — por isso o **Cartógrafo Rúnico (Villager Especial)** sabe traduzir e ensinar a pronúncia das magias.
+- O jogador é o portador especial: consegue usar essa magia sem se corromper.
+
+### Sistemas implementados / em implementação
+- **Mana** (0–100, por jogador) — usada apenas para **recitar magias no Altar Arcano** (não para fabricar).
+- **Cristal de Mana** — +25 de mana ao consumir.
+- **HUD em pixel art (3 linhas horizontais separadas no placar lateral)**: vida, armadura e mana.
+- **Altar Arcano** (bloco único) — faz o ritual com o **Pilar Arcano** (4 pilares em cruz), recebe o **Amuleto Antigo**, recita a magia e aplica no item.
+- **Talismãs do Tridente** (antes chamados de runas): Talismã de Impulsão e Talismã de Canalização — dois itens diferentes que mudam o comportamento do tridente.
+- **Amuletos de Poder** (passivos, vindos de dungeon): Vampírico, Pulo Duplo etc.
+- **Sangramento / Corrosão** por tipo de mob (com sangue, ossudos, Enderman fraco, Slime/Magma forte).
+- **Mecânicas de combate**: Combo, Backstab, Reflexo Perfeito, Segundo Fôlego, Bônus de Conjunto.
+- **Dungeon**: mini chefes + chefe + chave + baú trancado + Amuleto Antigo + Amuleto de Poder + cena de morte do chefe.
+- **Bancada Especial**: corrente do Minério Arcano até o Cristal de Mana.
+- **Arma Lendária**, **Tiro Múltiplo no arco**, **Lança do mod** (alcance e perfuração de armadura).
+- **Removidos do projeto**: Bigorna Especial, Mesa de Feitiçaria, Mesa I/II/III, Runas de Equipamento, mecânica de Corrupção.
+
+---
+
+## Estado atual dos testes (honesto)
+
+- **99 GameTests registrados**, rodando no BDS **1.27.0.22** com `difficulty: normal` e **pacote unificado** (`build/bp-test`).
+- A correção do isolamento de `dynamicProperty` entre pacotes resolveu **a maior parte** das falhas anteriores.
+- Ainda restam cerca de **17 falhas mapeadas**, em 5 grupos:
+  1. **HUD**: ordem das linhas invertida (mana em cima em vez de vida), valor de vida lido errado em um teste, valor de armadura retornando `undefined`, linha de armadura quando zero.
+  2. **Sistemas antigos**: remover de vez Bigorna Especial, Mesa de Feitiçaria e Mesa I/II/III (código e testes).
+  3. **Bugs reais**: Tiro Múltiplo no arco (1 flecha em vez de 3), cálculo da Lança (3,57 vs 2,6), pulo duplo no chão, implante de Talismã no capacete, bolsa de amuletos ao remover item.
+  4. **Cartógrafo Rúnico**: não aparece na vila no GameTest (`obtido 0`), `Entity being invalid` no `remove`, troca por 3 esmeraldas sobrando 2 (falta `await wait(2)` após `setItem`).
+  5. **Interação real com bloco**: `SimulatedPlayer.interactWithBlock` no BDS pode não disparar o evento; se não disparar, o teste chama o handler direto ou vira teste manual no celular.
+
+### O que NÃO é testável no GitHub Actions (precisa de teste manual no celular)
+- Visual do **HUD em pixel art** (glifos, moldura dourada).
+- **Bossbar** do chefe e do mini chefe (servidor BDS não renderiza interface).
+- **Cena de morte** do chefe (partículas, som, título, chave caindo).
+- **Dungeon** gerada em si.
+- **Crafting** em si (receitas são validadas por análise estática; o GameTest não executa a bancada).
+
+---
+
+## Como acompanhar os testes
+
+1. Abrir o repositório no GitHub.
+2. Ir em **Actions → Testar Minecraft**.
+3. Abrir a execução mais recente e tocar em **Rodar testes**.
+4. No início do log, conferir:
+   - `--expect-registered 99`
+   - `Difficulty: 2 NORMAL`
+   - `[prepare-gametest] pacote unificado em build/bp-test`
+5. No final do log, procurar `onTestPassed`, `onTestFailed` e o `RESUMO`.
+
+---
+
+## Próximos passos (guardados no ROADMAP.md)
+
+1. Fechar os 5 grupos de falhas acima.
+2. **Armaduras por categoria**: Mago (fortalece magias/mana) e Guerreiro (fortalece força física), com tiers de progressão (ex.: Aprendiz → Arcanista → Arquimago; Recruta → Cavaleiro → Campeão), tudo medieval e fabricado com os minérios novos.
+3. **Minérios novos** para reduzir dependência do vanilla (Nível B: vanilla só nos primeiros passos).
+4. **Mais dungeons** com temas, mobs, chefes, animações de morte e magias próprias.
+5. **Chefe final**: Xyrath, o Pactário.
+6. **Magias de Elytra**, **Grimório do jogador**, **Bolsa de Amuletos** com múltiplos ativos (UI customizada).
+7. **Voz/microfone**: fora do escopo (a API do Bedrock não permite).
+
+---
+
+## Créditos e honestidade
+
+- Projeto idealizado, desenhado e conduzido por um jogador **sem experiência em programação**, usando apenas o celular.
+- Ferramentas de IA (Manus e Claude) ajudaram a escrever e empacotar código.
+- **A validação real acontece no GitHub Actions com o Bedrock Dedicated Server oficial.**
+- Nenhum resultado de teste foi inventado: o que está marcado como "passou" passou no log real; o que depende de tela/interação humana continua marcado como **teste manual no celular**.
